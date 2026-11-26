@@ -3512,6 +3512,11 @@ impl<'a> Lower<'a> {
             if self.exchange.is_some() && !self.local {
                 need(made.unwrap_or(0));
             }
+            // `VICTORY_DESC_ZERO=1`: the mask reads as no lanes rather than
+            // stopping the program (the pass runs and its lanes do nothing).
+            if std::env::var_os("VICTORY_DESC_ZERO").is_some() {
+                return Ok(self.s.m.i32(0));
+            }
             return Err(MASK_ELSEWHERE);
         }
         let (x, y) = match self.ballots.get(&lo) {
@@ -6344,6 +6349,22 @@ impl<'a> Lower<'a> {
     // level 0, so sizes the code shifts by it come out right) and the other
     // dwords (addresses, formats, tiling) have no host value: reading them
     // stops the program.
+    /// A descriptor dword the host has no value for: `Missing(OTHER)` (a
+    /// program that computes with it stops), or zero when
+    /// `VICTORY_DESC_ZERO=1` (it compiles and the walk finds nothing).
+    fn descriptor_dword(&mut self, inst: &Inst, reg: Reg) {
+        const OTHER: Why = "a descriptor's address or format read as data";
+        if std::env::var_os("VICTORY_DESC_ZERO").is_some() {
+            let zero = self.s.m.i32(0);
+            self.write(inst, reg, zero, None);
+            return;
+        }
+        if let Some(v) = inst.write(reg) {
+            self.vals.insert(v, Val::Missing(OTHER));
+            self.stale.insert(v);
+        }
+    }
+
     fn descriptor_data(&mut self, inst: &Inst, site: Site) -> Result<(), Why> {
         const OTHER: Why = "a descriptor's address or format read as data";
         let Fields::Smem {
@@ -6456,12 +6477,7 @@ impl<'a> Lower<'a> {
                     match k {
                         0 => self.write(inst, reg, lo, None),
                         1 => self.write(inst, reg, hi, None),
-                        _ => {
-                            if let Some(v) = inst.write(reg) {
-                                self.vals.insert(v, Val::Missing(OTHER));
-                                self.stale.insert(v);
-                            }
-                        }
+                        _ => self.descriptor_dword(inst, reg),
                     }
                 }
                 return Ok(());
@@ -6482,10 +6498,7 @@ impl<'a> Lower<'a> {
             if std::env::var_os("VICTORY_DESC_ZERO").is_some() {
                 for k in 0..count {
                     let reg = Reg::S(code + k as u8);
-                    if let Some(v) = inst.write(reg) {
-                        self.vals.insert(v, Val::Missing(OTHER));
-                        self.stale.insert(v);
-                    }
+                    self.descriptor_dword(inst, reg);
                 }
                 return Ok(());
             }
@@ -6651,12 +6664,7 @@ impl<'a> Lower<'a> {
             let rel = k.wrapping_sub(u32::from(first));
             match words.iter().find(|w| w.0 == rel) {
                 Some(&(_, x)) => self.write(inst, Reg::S(code + k as u8), x, None),
-                None => {
-                    if let Some(v) = inst.write(Reg::S(code + k as u8)) {
-                        self.vals.insert(v, Val::Missing(OTHER));
-                        self.stale.insert(v);
-                    }
-                }
+                None => self.descriptor_dword(inst, Reg::S(code + k as u8)),
             }
         }
         Ok(())
