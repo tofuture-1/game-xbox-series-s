@@ -331,6 +331,23 @@ fn parse_loop_limit(value: Option<&str>) -> u32 {
 }
 
 /// A translated shader and what the host binds for it.
+thread_local! {
+    /// The wave-wide form was used by the program translated on this thread
+    /// ([`note_widened`]): the first digest bytes, logged with the container
+    /// hash so a run that lost the card can name the program.
+    static WIDENED_TAG: std::cell::Cell<Option<[u8; 4]>> = const { std::cell::Cell::new(None) };
+}
+
+/// Notes that the wave-wide form made the program with this code digest.
+pub(crate) fn note_widened(digest: &[u8; 16]) {
+    WIDENED_TAG.with(|tag| tag.set(Some([digest[0], digest[1], digest[2], digest[3]])));
+}
+
+/// Takes the mark, if the last translation on this thread set one.
+fn take_widened() -> Option<[u8; 4]> {
+    WIDENED_TAG.with(|tag| tag.take())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostShader {
     pub stage: HwStage,
@@ -393,12 +410,26 @@ pub struct UserData {
 /// already translated came out changed (an extra evaluation in each), for
 /// the sake of 9 that did not translate.
 pub fn translate(container: &[u8]) -> Result<HostShader, ShaderError> {
-    match translate_plain(container) {
+    take_widened();
+    let made = match translate_plain(container) {
         Err(ShaderError::Unsupported { what, .. }) if what == lower::FIRST_HALF => {
             lower::with_first_half_pairs(|| translate_plain(container))
         }
         other => other,
+    };
+    if let Some(tag) = take_widened() {
+        // The container hash is what a pipeline is named by in the logs and
+        // in the last-pipelines report of a lost card.
+        let hash = blake3::hash(container);
+        let name = &hash.to_hex()[..16];
+        if std::env::var_os("VICTORY_WAVE_WHY").is_some() {
+            eprintln!(
+                "WIDE-USED name={name} tag={:02x}{:02x}{:02x}{:02x}",
+                tag[0], tag[1], tag[2], tag[3]
+            );
+        }
     }
+    made
 }
 
 fn translate_plain(container: &[u8]) -> Result<HostShader, ShaderError> {
@@ -536,7 +567,10 @@ pub fn emit(
                 let again = emit_program(c, native, p, st, io, res);
                 report(name, &again);
                 if done(&again) {
-                    return again.map(|(shader, _)| shader);
+                    return again.map(|(shader, _)| {
+                        note_widened(&c.digest);
+                        shader
+                    });
                 }
             }
         }
@@ -602,7 +636,10 @@ pub fn emit(
                     let again = emit_program(c, native, p, st, io, res);
                     report("without skips, scalars followed", &again);
                     if done(&again) {
-                        return again.map(|(shader, _)| shader);
+                        return again.map(|(shader, _)| {
+                        note_widened(&c.digest);
+                        shader
+                    });
                     }
                 }
                 // Still stopped where not every lane runs: the per-lane branches around
@@ -619,7 +656,10 @@ pub fn emit(
                         let again = widen(c, native, base, why, driver_loop);
                         report("wave-wide branches", &again);
                         if done(&again) {
-                            return again.map(|(shader, _)| shader);
+                            return again.map(|(shader, _)| {
+                        note_widened(&c.digest);
+                        shader
+                    });
                         }
                     }
                 }
