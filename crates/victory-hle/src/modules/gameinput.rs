@@ -63,7 +63,7 @@ const POLL: Duration = Duration::from_millis(8);
 
 /// The keyboard's stand-in gamepad (virtual key, button); README lists it.
 /// Sticks: W/A/S/D left, I/J/K/L right; triggers Z and C.
-const FALLBACK_BUTTONS: [(u8, u32); 14] = [
+const FALLBACK_BUTTONS: [(u8, u32); 15] = [
     (0x1B, MENU), // Esc
     (0x09, VIEW), // Tab
     (0x0D, A),    // Enter
@@ -78,6 +78,7 @@ const FALLBACK_BUTTONS: [(u8, u32); 14] = [
     (b'E', RIGHT_SHOULDER),
     (b'F', LEFT_STICK),
     (b'H', RIGHT_STICK),
+    (0x20, A), // Space
 ];
 
 /// A gamepad reading: triggers 0 to 1, sticks -1 to 1 (up positive).
@@ -115,25 +116,111 @@ trait Source: Send {
     fn rumble(&mut self, slot: usize, low: u16, high: u16);
 }
 
+/// The mouse's motion since the last pad read, and whether the pointer is
+/// held in the middle of the screen so turning never runs out of desk.
+static MOUSE_MOTION: std::sync::Mutex<(f32, f32)> = std::sync::Mutex::new((0.0, 0.0));
+static MOUSE_LAST: std::sync::Mutex<Option<(i32, i32)>> = std::sync::Mutex::new(None);
+
+/// Whether the mouse turns the camera (`VICTORY_MOUSE=0` leaves it out).
+fn mouse_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var_os("VICTORY_MOUSE").is_none_or(|v| v != "0")
+    })
+}
+
+/// Whether the pointer is recaptured to the middle each read
+/// (`VICTORY_MOUSE_CAPTURE=0` keeps it where the user put it; turning then
+/// stops at the screen's edge).
+fn mouse_capture() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var_os("VICTORY_MOUSE_CAPTURE").is_none_or(|v| v != "0")
+    })
+}
+
+/// Whether the S key works the left trigger instead of the left stick's
+/// down (`VICTORY_LT_ON_S=1`; then W/A/D still move and the arrows still
+/// point the other way).
+fn lt_on_s() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_LT_ON_S").is_some_and(|v| v == "1"))
+}
+
+/// Mouse buttons held down (left, right), written by [`mouse_poll`].
+static MOUSE_BUTTONS: std::sync::Mutex<(bool, bool)> = std::sync::Mutex::new((false, false));
+
+/// Polls the mouse once per pad read: its motion since the last poll goes to
+/// [`MOUSE_MOTION`], its buttons to [`MOUSE_BUTTONS`]. Only while the title's
+/// window has focus.
+fn mouse_poll() {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetSystemMetrics, SetCursorPos, SM_CXSCREEN, SM_CYSCREEN};
+    // SAFETY: plain queries of the pointer and of the mouse buttons.
+    unsafe {
+        let left = GetAsyncKeyState(i32::from(VK_LBUTTON)) < 0;
+        let right = GetAsyncKeyState(i32::from(VK_RBUTTON)) < 0;
+        *MOUSE_BUTTONS.lock().unwrap_or_else(|e| e.into_inner()) = (left, right);
+        if !mouse_on() {
+            *MOUSE_MOTION.lock().unwrap_or_else(|e| e.into_inner()) = (0.0, 0.0);
+            return;
+        }
+        let mut at = POINT::default();
+        let _ = GetCursorPos(&mut at);
+        let mut last = MOUSE_LAST.lock().unwrap_or_else(|e| e.into_inner());
+        let motion = match *last {
+            Some((x, y)) => ((at.x - x) as f32, (at.y - y) as f32),
+            None => (0.0, 0.0),
+        };
+        if mouse_capture() {
+            let (mid_x, mid_y) = (GetSystemMetrics(SM_CXSCREEN) / 2, GetSystemMetrics(SM_CYSCREEN) / 2);
+            let _ = SetCursorPos(mid_x, mid_y);
+            *last = Some((mid_x, mid_y));
+        } else {
+            *last = Some((at.x, at.y));
+        }
+        // A few counts per pixel: a full turn takes a comfortable sweep.
+        const COUNTS: f32 = 0.0035;
+        *MOUSE_MOTION.lock().unwrap_or_else(|e| e.into_inner()) =
+            (motion.0 * COUNTS, motion.1 * COUNTS);
+    }
+}
+
 fn fallback(keys: &[KeyState]) -> PadState {
-    let on = |vk: u8| {
+    let on = |vk: u8| -> f32 {
         if keys.iter().any(|k| k.virtual_key == vk) {
             1.0
         } else {
             0.0
         }
     };
+    let (mx, my) = {
+        let mut motion = MOUSE_MOTION.lock().unwrap_or_else(|e| e.into_inner());
+        let taken = *motion;
+        *motion = (0.0, 0.0);
+        taken
+    };
+    let (lmb, rmb) = *MOUSE_BUTTONS.lock().unwrap_or_else(|e| e.into_inner());
+    let clamp = |v: f32| v.clamp(-1.0, 1.0);
+    // Triggers: Z/V and the right mouse button for the left one, C/B and the
+    // left mouse button for the right one. With VICTORY_LT_ON_S=1 the S key
+    // works the left trigger too (and stops pulling the left stick down).
+    let lt = on(b'Z').max(on(b'V')).max(if lt_on_s() { on(b'S') } else { 0.0 }).max(if rmb { 1.0 } else { 0.0 });
+    let rt = on(b'C').max(on(b'B')).max(if lmb { 1.0 } else { 0.0 });
     PadState {
         buttons: FALLBACK_BUTTONS
             .iter()
             .filter(|(vk, _)| on(*vk) != 0.0)
             .fold(0, |all, (_, bit)| all | bit),
-        left_trigger: on(b'Z'),
-        right_trigger: on(b'C'),
-        left_x: on(b'D') - on(b'A'),
-        left_y: on(b'W') - on(b'S'),
-        right_x: on(b'L') - on(b'J'),
-        right_y: on(b'I') - on(b'K'),
+        left_trigger: lt,
+        right_trigger: rt,
+        left_x: clamp(on(b'D') - on(b'A')),
+        left_y: clamp(on(b'W') - if lt_on_s() { 0.0 } else { on(b'S') }),
+        // The mouse turns the camera (screen down is stick down); the I/J/K/L
+        // keys turn it too, for a machine without a mouse.
+        right_x: clamp(on(b'L') - on(b'J') + mx),
+        right_y: clamp(on(b'I') - on(b'K') - my),
     }
 }
 
@@ -1219,6 +1306,9 @@ mod host {
                     .collect();
                 down.extend(held);
             }
+            // The mouse's motion for this read; the pointer is recaptured in
+            // the middle so a turn never runs out of desk.
+            mouse_poll();
             down.into_iter()
                 .map(|vk| KeyState {
                     // SAFETY: plain query.
