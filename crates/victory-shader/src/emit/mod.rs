@@ -610,8 +610,18 @@ pub fn emit(
             .any(|i| i.name() == "s_barrier");
         let barrier_ok = !has_barrier
             || std::env::var_os("VICTORY_WAVE_WIDE_BARRIER").is_some_and(|v| v == "1");
+        // A positive list narrows the form to the programs it names: the ones
+        // a run showed it helps, without the programs it lost the card on.
+        let wide_only = |tag: &str| match std::env::var("VICTORY_WAVE_WIDE_ONLY") {
+            Ok(list) => list.split(',').any(|one| {
+                let one = one.trim().to_ascii_lowercase();
+                !one.is_empty() && tag.starts_with(&one)
+            }),
+            Err(_) => true,
+        };
         let wide_on = wide_option.as_ref().map_or(scene_kernel, |v| v == "1")
             && barrier_ok
+            && wide_only(&tag)
             && !(native.stage == HwStage::Cs && wide_off(&tag));
         // A single guest wave can iterate an active-lane loop until both host
         // halves have finished. The precise latch and convergence conditions
