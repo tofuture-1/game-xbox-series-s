@@ -554,7 +554,19 @@ pub fn emit(
                 [0x58, 0x1d, 0xab, 0x2c, 0xd8, 0xbc, 0xf2, 0x2e, 0x5c, 0x96, 0x4b, 0x98, 0xe9, 0x03, 0x48, 0xd1]
                     | [0x24, 0x31, 0xbb, 0xe7, 0xdc, 0x15, 0x4a, 0xd7, 0x59, 0xd2, 0x0b, 0xc9, 0x54, 0x82, 0x9c, 0x1c]
             );
-        let wide_on = wide_option.as_ref().map_or(scene_kernel, |v| v == "1");
+        // A digest list can hold the wide form back for one program: a run
+        // that lost the card names the pass it was in, and VICTORY_WAVE_WIDE_OFF
+        // takes that one out while the others keep the form.
+        let wide_off = |tag: &str| {
+            std::env::var("VICTORY_WAVE_WIDE_OFF")
+                .ok()
+                .is_some_and(|list| list.split(',').any(|one| {
+                    let one = one.trim().to_ascii_lowercase();
+                    !one.is_empty() && tag.starts_with(&one)
+                }))
+        };
+        let wide_on = wide_option.as_ref().map_or(scene_kernel, |v| v == "1")
+            && !(native.stage == HwStage::Cs && wide_off(&tag));
         // A single guest wave can iterate an active-lane loop until both host
         // halves have finished. The precise latch and convergence conditions
         // for the driver compute route are checked by widen().
