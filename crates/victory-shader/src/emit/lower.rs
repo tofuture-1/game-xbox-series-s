@@ -6475,6 +6475,20 @@ impl<'a> Lower<'a> {
                     self.x.res.lane_copied.contains(&site)
                 );
             }
+            // A fallback that still compiles: the descriptor's dwords become
+            // zero (the walk finds nothing). `VICTORY_DESC_ZERO=1`, off by
+            // default: the light it stands in for is wrong, but a program
+            // that would have been dropped whole now runs.
+            if std::env::var_os("VICTORY_DESC_ZERO").is_some() {
+                for k in 0..count {
+                    let reg = Reg::S(code + k as u8);
+                    if let Some(v) = inst.write(reg) {
+                        self.vals.insert(v, Val::Missing(OTHER));
+                        self.stale.insert(v);
+                    }
+                }
+                return Ok(());
+            }
             return Err("a descriptor read only as data");
         };
         let src = Source::Loaded { load: site, first };

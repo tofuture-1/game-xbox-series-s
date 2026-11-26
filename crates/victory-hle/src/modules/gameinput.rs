@@ -139,6 +139,19 @@ fn mouse_capture() -> bool {
     })
 }
 
+/// How far the mouse turns the camera per pixel: `VICTORY_MOUSE_SENS`
+/// scales it (1: the tested default; 2: twice as fast).
+fn mouse_sens() -> f32 {
+    static SET: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *SET.get_or_init(|| {
+        std::env::var("VICTORY_MOUSE_SENS")
+            .ok()
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .unwrap_or(1.0)
+    })
+}
+
 /// Whether the S key works the left trigger instead of the left stick's
 /// down (`VICTORY_LT_ON_S=1`; then W/A/D still move and the arrows still
 /// point the other way).
@@ -229,6 +242,25 @@ fn blank_cursor() -> usize {
     })
 }
 
+/// A thread that keeps setting the blank cursor while it is hidden: the
+/// title's window can ask for its arrow between two pad reads.
+fn cursor_watch() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::SetCursor;
+    use std::sync::Once;
+    static START: Once = Once::new();
+    START.call_once(|| {
+        std::thread::spawn(|| {
+            loop {
+                if CURSOR_HIDDEN.load(std::sync::atomic::Ordering::Relaxed) {
+                    // SAFETY: plain cursor replacement.
+                    unsafe { SetCursor(blank_cursor() as _) };
+                }
+                std::thread::sleep(std::time::Duration::from_millis(8));
+            }
+        });
+    });
+}
+
 /// Hides the pointer while `hide`, and puts it back when it is shown again.
 fn hide_cursor(hide: bool) {
     use std::sync::atomic::Ordering;
@@ -241,6 +273,7 @@ fn hide_cursor(hide: bool) {
             SetCursor(blank_cursor() as _);
         }
         CURSOR_HIDDEN.store(true, Ordering::Relaxed);
+        cursor_watch();
     } else if !hide && hidden {
         // SAFETY: as above; a null cursor lets the window class set its own.
         unsafe {
@@ -298,9 +331,11 @@ fn mouse_poll() {
             *last = Some((at.x, at.y));
         }
         // A few counts per pixel: a full turn takes a comfortable sweep.
+        // `VICTORY_MOUSE_SENS` scales it, so one setting suits every desk.
         const COUNTS: f32 = 0.0035;
+        let counts = COUNTS * mouse_sens();
         *MOUSE_MOTION.lock().unwrap_or_else(|e| e.into_inner()) =
-            (motion.0 * COUNTS, motion.1 * COUNTS);
+            (motion.0 * counts, motion.1 * counts);
     }
 }
 
