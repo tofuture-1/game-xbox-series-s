@@ -454,13 +454,19 @@ pub fn emit(
     // (a mask with lanes elsewhere is only helped by the exact forms: not by each half-wave
     // on its own)
     let exact_only = matches!(&original, Err(ShaderError::Unsupported { what, .. }) if *what == lower::MASK_ELSEWHERE);
-    if stuck && native.stage == HwStage::Cs && native.wave64 && lower::host_max_wave() == 32 {
+    // (a program the console marked wave32 that still came out wave64 takes the
+    // same retries: its lanes and masks need 64 either way)
+    if stuck && native.stage == HwStage::Cs && lower::host_max_wave() == 32 {
         let why = std::env::var_os("VICTORY_WAVE_WHY").is_some();
+        let tag = {
+            let d = &c.digest;
+            format!("{:02x}{:02x}{:02x}{:02x}", d[0], d[1], d[2], d[3])
+        };
         let report = |what: &str, r: &Result<(HostShader, Option<u32>), ShaderError>| {
             if why {
                 match r {
-                    Ok((_, wave)) => eprintln!("WAVE64-RETRY {what}: wave {wave:?}"),
-                    Err(e) => eprintln!("WAVE64-RETRY {what}: {e}"),
+                    Ok((_, wave)) => eprintln!("WAVE64-RETRY {tag} {what}: wave {wave:?}"),
+                    Err(e) => eprintln!("WAVE64-RETRY {tag} {what}: {e}"),
                 }
             }
         };
@@ -658,6 +664,13 @@ pub fn emit(
     };
     let supported = |(shader, wave): (HostShader, Option<u32>)| {
         if wave == Some(64) && lower::host_max_wave() == 32 {
+            if std::env::var_os("VICTORY_WAVE_WHY").is_some() {
+                let d = &c.digest;
+                eprintln!(
+                    "WAVE64-GIVEUP {:02x}{:02x}{:02x}{:02x} stage={:?}",
+                    d[0], d[1], d[2], d[3], native.stage
+                );
+            }
             Err(ShaderError::Unsupported {
                 offset: 0,
                 what: "no wave32 lowering for this wave64 program",
