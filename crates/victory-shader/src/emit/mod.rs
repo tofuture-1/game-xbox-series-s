@@ -565,7 +565,19 @@ pub fn emit(
                     !one.is_empty() && tag.starts_with(&one)
                 }))
         };
+        // A group barrier inside a branch widened wave-wide waits for threads
+        // that may never come: the form is taken only for programs that have
+        // no barrier at all (`VICTORY_WAVE_WIDE_BARRIER=1` allows them again,
+        // for the runs that lost the card to the wait).
+        let has_barrier = p
+            .blocks
+            .iter()
+            .flat_map(|b| b.insts.iter())
+            .any(|i| i.name() == "s_barrier");
+        let barrier_ok = !has_barrier
+            || std::env::var_os("VICTORY_WAVE_WIDE_BARRIER").is_some_and(|v| v == "1");
         let wide_on = wide_option.as_ref().map_or(scene_kernel, |v| v == "1")
+            && barrier_ok
             && !(native.stage == HwStage::Cs && wide_off(&tag));
         // A single guest wave can iterate an active-lane loop until both host
         // halves have finished. The precise latch and convergence conditions
