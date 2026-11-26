@@ -9296,7 +9296,12 @@ impl Host {
         height: u32,
         format: DXGI_FORMAT,
     ) -> windows::core::Result<Presenter> {
-        let hwnd = match title_window() {
+        // VICTORY_OWN_WINDOW=1: present on a window of ours even when the
+        // title made one. Overlay tools (RTSS/Afterburner) hook a window of
+        // the process itself more reliably than one the title's own code
+        // made through its HLE'd window APIs.
+        let own_window = std::env::var_os("VICTORY_OWN_WINDOW").is_some_and(|v| v == "1");
+        let hwnd = match title_window().filter(|_| !own_window) {
             Some(hwnd) => hwnd,
             None => window(width, height)?,
         };
