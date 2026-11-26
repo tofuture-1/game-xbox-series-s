@@ -140,6 +140,21 @@ impl Back {
     }
 }
 
+/// Identifies the texture a read-back belongs to, for landing each texture
+/// once a submission: a later list's copy shows what the title would see.
+pub(crate) fn ticket_id(back: &Back) -> usize {
+    std::sync::Arc::as_ptr(&back.ticket) as usize
+}
+
+/// Whether only the last read-back of each texture in a submission is
+/// landed (`VICTORY_TEXBACK_LAST=0` lands every one, as before). Landing
+/// is the CPU cost: tiling 256x256 maps runs about a megabyte a list, and 38
+/// shells of the title's ocean wrote theirs every frame.
+pub(crate) fn land_last_only() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_TEXBACK_LAST").is_none_or(|v| v != "0"))
+}
+
 /// Records a host copy from a texture already in COPY_SOURCE.
 pub(crate) fn record(list: &ID3D12GraphicsCommandList, target: Target) -> Option<Back> {
     if !target.ticket.valid.load(Ordering::Acquire) {

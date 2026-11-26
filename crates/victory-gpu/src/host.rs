@@ -3844,12 +3844,37 @@ pub(crate) fn walls_trace() -> bool {
 /// ([`late`]) did not, at any stage: the flights' lists were settled
 /// without it, so the title read a buffer nobody wrote, as before read-backs
 /// were made (the exposure metering's two small float targets, every frame).
-fn read_backs(list: &HostList) {
-    // Textures shaders wrote that the title reads on the CPU
-    // ([`crate::texback`]).
-    for back in &list.deferred().texture_backs {
-        crate::texback::land(back);
+/// Lands the read-backs of a submission's lists, each texture once when
+/// `VICTORY_TEXBACK_LAST` says so (see [`crate::texback::land_last_only`]):
+/// the last list that wrote a texture holds what the title would have read.
+fn land_texture_backs(lists: &[&HostList]) {
+    if crate::texback::land_last_only() {
+        use std::collections::HashMap;
+        let mut last: HashMap<usize, (usize, usize)> = HashMap::new();
+        for (li, list) in lists.iter().enumerate() {
+            for (bi, back) in list.deferred().texture_backs.iter().enumerate() {
+                last.insert(crate::texback::ticket_id(back), (li, bi));
+            }
+        }
+        for (li, list) in lists.iter().enumerate() {
+            for (bi, back) in list.deferred().texture_backs.iter().enumerate() {
+                if last.get(&crate::texback::ticket_id(back)) == Some(&(li, bi)) {
+                    crate::texback::land(back);
+                }
+            }
+        }
+    } else {
+        for list in lists {
+            for back in &list.deferred().texture_backs {
+                crate::texback::land(back);
+            }
+        }
     }
+}
+
+fn read_backs(list: &HostList) {
+    // (Textures shaders wrote are landed by the caller, once each per
+    // submission: [`land_texture_backs`].)
     for (buffer, at, [row, rows, pitch]) in &list.deferred().backs {
         let mut data = std::ptr::null_mut();
         // SAFETY: a read-back buffer of ours, written by the list that has
@@ -4915,6 +4940,11 @@ impl Host {
             telling = match item {
                 Late::Run(mut flight) => {
                     last = flight.number;
+                    {
+                        let lists: Vec<&HostList> =
+                            flight.order.iter().map(|&i| flight.lists[i].host()).collect();
+                        land_texture_backs(&lists);
+                    }
                     for &i in &flight.order {
                         read_backs(flight.lists[i].host());
                     }
@@ -5396,6 +5426,11 @@ impl Host {
                 match item {
                     Late::Run(mut flight) => {
                         last = flight.number;
+                        {
+                            let lists: Vec<&HostList> =
+                                flight.order.iter().map(|&i| flight.lists[i].host()).collect();
+                            land_texture_backs(&lists);
+                        }
                         for &i in &flight.order {
                             read_backs(flight.lists[i].host());
                         }
@@ -5882,6 +5917,7 @@ impl Host {
         for list in runs {
             // Read backs first: a value written at the bottom of the pipe
             // may be what tells the title that they are there.
+            land_texture_backs(&[list]);
             read_backs(list);
             for &(at, what, bytes) in &list.deferred().writes {
                 what.write(at as *mut u8, bytes);
