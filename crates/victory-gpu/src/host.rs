@@ -8887,6 +8887,26 @@ impl Meter {
                     per_frame(6) / 1e3
                 );
             }
+            #[cfg(feature = "diagnostics")]
+            {
+                // 内存分类：每 30 条帧率行打一次，供长时间测试定位 20 GB 的构成。
+                use std::sync::atomic::{AtomicU64, Ordering as MemOrdering};
+                static MEM_LINES: AtomicU64 = AtomicU64::new(0);
+                if MEM_LINES.fetch_add(1, MemOrdering::Relaxed) % 30 == 0 {
+                    let (working, private) = crate::copystat::process_memory();
+                    let spans = crate::shadow::live_span_bytes();
+                    let staging = crate::texture::live_staging_bytes();
+                    let library = crate::pipeline::LIBRARY_BLOB.load(MemOrdering::Relaxed);
+                    tracing::info!(
+                        "memory: working {} MB private {} MB; card-side spans {} MB, texture staging {} MB, pipeline library {} MB",
+                        working >> 20,
+                        private >> 20,
+                        spans >> 20,
+                        staging >> 20,
+                        library >> 20
+                    );
+                }
+            }
             tracing::info!(
                 "{fps:.1} fps, {ms:.1} ms/frame ({cpu:.1} preparing: copies {copy_ms:.1} ms \
                  {copy_mb:.1} MB, textures {texture_ms:.1} ms {texture_mb:.1} MB; {gpu:.1} on the \

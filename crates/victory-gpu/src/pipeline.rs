@@ -761,6 +761,7 @@ pub(crate) mod host;
 pub mod known;
 #[cfg(windows)]
 mod library;
+pub(crate) use library::BLOB as LIBRARY_BLOB;
 #[cfg(windows)]
 mod make;
 
