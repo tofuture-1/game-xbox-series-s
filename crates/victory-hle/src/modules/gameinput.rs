@@ -203,19 +203,55 @@ fn pointer_over_client() -> Option<(i32, i32)> {
     (at.x >= left && at.x < right && at.y >= top && at.y < bottom).then_some(((left + right) / 2, (top + bottom) / 2))
 }
 
+/// A cursor with nothing in it: the title's window asks for an arrow on every
+/// mouse move (`WM_SETCURSOR`), so the pointer has to be replaced as well as
+/// counted down.
+fn blank_cursor() -> usize {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CreateCursor, HCURSOR};
+    static BLANK: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *BLANK.get_or_init(|| {
+        // Monochrome 1x1: AND all ones, XOR zeros leaves the screen as it is.
+        let and = [0xFFu8, 0x00];
+        let xor = [0x00u8, 0x00];
+        // SAFETY: plain cursor creation from tiny static bitmaps.
+        unsafe {
+            let cursor: HCURSOR = CreateCursor(
+                std::ptr::null_mut(),
+                0,
+                0,
+                1,
+                1,
+                and.as_ptr().cast(),
+                xor.as_ptr().cast(),
+            );
+            cursor as usize
+        }
+    })
+}
+
 /// Hides the pointer while `hide`, and puts it back when it is shown again.
 fn hide_cursor(hide: bool) {
     use std::sync::atomic::Ordering;
-    use windows_sys::Win32::UI::WindowsAndMessaging::ShowCursor;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SetCursor, ShowCursor};
     let hidden = CURSOR_HIDDEN.load(Ordering::Relaxed);
     if hide && !hidden {
-        // SAFETY: the cursor display counter is plain state.
-        unsafe { while ShowCursor(0) >= 0 {} }
+        // SAFETY: the cursor display counter and the window's cursor.
+        unsafe {
+            while ShowCursor(0) >= 0 {}
+            SetCursor(blank_cursor() as _);
+        }
         CURSOR_HIDDEN.store(true, Ordering::Relaxed);
     } else if !hide && hidden {
-        // SAFETY: as above.
-        unsafe { while ShowCursor(1) < 0 {} }
+        // SAFETY: as above; a null cursor lets the window class set its own.
+        unsafe {
+            while ShowCursor(1) < 0 {}
+            SetCursor(std::ptr::null_mut());
+        }
         CURSOR_HIDDEN.store(false, Ordering::Relaxed);
+    } else if hide {
+        // Still hidden: the window may have asked for its arrow again.
+        // SAFETY: plain cursor replacement.
+        unsafe { SetCursor(blank_cursor() as _) };
     }
 }
 
