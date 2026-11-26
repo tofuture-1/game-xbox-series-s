@@ -150,22 +150,101 @@ fn lt_on_s() -> bool {
 /// Mouse buttons held down (left, right), written by [`mouse_poll`].
 static MOUSE_BUTTONS: std::sync::Mutex<(bool, bool)> = std::sync::Mutex::new((false, false));
 
+/// Whether the pointer is hidden by [`mouse_poll`] (the title has no cursor
+/// of its own; with the mouse turning the camera the pointer is only in the
+/// way, and re-centring it every read would look like a cursor jump).
+static CURSOR_HIDDEN: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// The game window's client area on the screen, if the foreground window is
+/// one of ours: (left, top, right, bottom).
+fn client_area() -> Option<(i32, i32, i32, i32)> {
+    use windows_sys::Win32::Foundation::{POINT, RECT};
+    use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetClientRect, GetForegroundWindow, GetWindowThreadProcessId};
+    // SAFETY: plain queries of the foreground window's geometry.
+    unsafe {
+        let window = GetForegroundWindow();
+        if window.is_null() {
+            return None;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(window, &mut pid);
+        if pid as i32 != std::process::id() as i32 {
+            return None;
+        }
+        let mut rect = RECT::default();
+        if GetClientRect(window, &mut rect) == 0 {
+            return None;
+        }
+        let mut origin = POINT { x: 0, y: 0 };
+        if ClientToScreen(window, &mut origin) == 0 {
+            return None;
+        }
+        Some((
+            origin.x,
+            origin.y,
+            origin.x + (rect.right - rect.left),
+            origin.y + (rect.bottom - rect.top),
+        ))
+    }
+}
+
+/// Whether the pointer is over the game window's client area: only there does
+/// the mouse turn the camera, so the pointer stays free on the title bar (to
+/// drag the window) and elsewhere.
+fn pointer_over_client() -> Option<(i32, i32)> {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
+    let (left, top, right, bottom) = client_area()?;
+    // SAFETY: plain pointer query.
+    let mut at = POINT::default();
+    unsafe { GetCursorPos(&mut at) };
+    (at.x >= left && at.x < right && at.y >= top && at.y < bottom).then_some(((left + right) / 2, (top + bottom) / 2))
+}
+
+/// Hides the pointer while `hide`, and puts it back when it is shown again.
+fn hide_cursor(hide: bool) {
+    use std::sync::atomic::Ordering;
+    use windows_sys::Win32::UI::WindowsAndMessaging::ShowCursor;
+    let hidden = CURSOR_HIDDEN.load(Ordering::Relaxed);
+    if hide && !hidden {
+        // SAFETY: the cursor display counter is plain state.
+        unsafe { while ShowCursor(0) >= 0 {} }
+        CURSOR_HIDDEN.store(true, Ordering::Relaxed);
+    } else if !hide && hidden {
+        // SAFETY: as above.
+        unsafe { while ShowCursor(1) < 0 {} }
+        CURSOR_HIDDEN.store(false, Ordering::Relaxed);
+    }
+}
+
 /// Polls the mouse once per pad read: its motion since the last poll goes to
 /// [`MOUSE_MOTION`], its buttons to [`MOUSE_BUTTONS`]. Only while the title's
 /// window has focus.
 fn mouse_poll() {
     use windows_sys::Win32::Foundation::POINT;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetSystemMetrics, SetCursorPos, SM_CXSCREEN, SM_CYSCREEN};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, SetCursorPos};
     // SAFETY: plain queries of the pointer and of the mouse buttons.
     unsafe {
         let left = GetAsyncKeyState(i32::from(VK_LBUTTON)) < 0;
         let right = GetAsyncKeyState(i32::from(VK_RBUTTON)) < 0;
         *MOUSE_BUTTONS.lock().unwrap_or_else(|e| e.into_inner()) = (left, right);
         if !mouse_on() {
+            hide_cursor(false);
             *MOUSE_MOTION.lock().unwrap_or_else(|e| e.into_inner()) = (0.0, 0.0);
             return;
         }
+        let Some((mid_x, mid_y)) = pointer_over_client() else {
+            // Over the title bar or another window: leave the pointer alone (the
+            // window can be dragged), and start fresh when it comes back.
+            hide_cursor(false);
+            *MOUSE_LAST.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            *MOUSE_MOTION.lock().unwrap_or_else(|e| e.into_inner()) = (0.0, 0.0);
+            return;
+        };
+        hide_cursor(mouse_capture());
         let mut at = POINT::default();
         let _ = GetCursorPos(&mut at);
         let mut last = MOUSE_LAST.lock().unwrap_or_else(|e| e.into_inner());
@@ -174,7 +253,9 @@ fn mouse_poll() {
             None => (0.0, 0.0),
         };
         if mouse_capture() {
-            let (mid_x, mid_y) = (GetSystemMetrics(SM_CXSCREEN) / 2, GetSystemMetrics(SM_CYSCREEN) / 2);
+            // Back to the middle of the window's client area (not of the
+            // screen): the pointer stays inside, so capture stays on and a
+            // turn never runs out of desk.
             let _ = SetCursorPos(mid_x, mid_y);
             *last = Some((mid_x, mid_y));
         } else {
