@@ -782,6 +782,7 @@ impl Controls {
         let kbm_used = !self.held.is_empty() || self.look.moved || self.pulse != Pulse::Idle;
         let Some(pad) = pad else {
             self.used(kbm_used.then_some(Owner::Kbm));
+            trace_pad(&kbm);
             return kbm;
         };
         let pushed = |x: f32, y: f32| x.hypot(y) > PAD_TAKES_OVER;
@@ -815,7 +816,7 @@ impl Controls {
             Owner::Kbm => (kbm.right_x, kbm.right_y),
             Owner::Pad => (pad.right_x, pad.right_y),
         };
-        PadState {
+        let state = PadState {
             buttons: pad.buttons | kbm.buttons,
             left_trigger: pad.left_trigger.max(kbm.left_trigger),
             right_trigger: pad.right_trigger.max(kbm.right_trigger),
@@ -823,7 +824,9 @@ impl Controls {
             left_y: ly,
             right_x: rx,
             right_y: ry,
-        }
+        };
+        trace_pad(&state);
+        state
     }
 
     fn used(&mut self, now: Option<Owner>) {
@@ -1161,5 +1164,49 @@ mod tests {
         }
         let off: toml::Table = toml::from_str("enabled = false").unwrap();
         assert!(!Settings::parse(&off).unwrap().enabled);
+    }
+}
+
+/// `VICTORY_INPUT_TRACE=1`: what the title's input layer is handed, when it
+/// changes: pad buttons, triggers and both sticks. The objective check that a
+/// key or the mouse reached the game, without reading a screenshot.
+fn trace_pad(state: &PadState) {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON.get_or_init(|| {
+        std::env::var_os("VICTORY_INPUT_TRACE").is_some_and(|v| v != "0")
+    }) {
+        return;
+    }
+    thread_local! {
+        static LAST: std::cell::RefCell<Option<(u32, f32, f32, f32, f32)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    let now = (state.buttons, state.left_trigger, state.right_trigger, state.left_x, state.right_x);
+    let changed = LAST.with(|last| {
+        let mut last = last.borrow_mut();
+        let changed = match *last {
+            None => true,
+            Some(was) => {
+                (now.0 != was.0)
+                    || (now.1 - was.1).abs() > 0.05
+                    || (now.2 - was.2).abs() > 0.05
+                    || (now.3 - was.3).abs() > 0.05
+                    || (now.4 - was.4).abs() > 0.05
+            }
+        };
+        if changed {
+            *last = Some(now);
+        }
+        changed
+    });
+    if changed {
+        tracing::info!(
+            buttons = format_args!("{:#x}", state.buttons),
+            lt = format_args!("{:.2}", state.left_trigger),
+            rt = format_args!("{:.2}", state.right_trigger),
+            ls = format_args!("{:.2},{:.2}", state.left_x, state.left_y),
+            rs = format_args!("{:.2},{:.2}", state.right_x, state.right_y),
+            "INPUT pad"
+        );
     }
 }
