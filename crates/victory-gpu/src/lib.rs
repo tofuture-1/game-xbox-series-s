@@ -69,6 +69,7 @@ pub mod root;
 mod safecopy;
 #[cfg(windows)]
 mod sampler;
+mod selfstats;
 #[cfg(windows)]
 pub mod shader_cache;
 #[cfg(windows)]
