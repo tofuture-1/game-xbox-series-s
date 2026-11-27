@@ -8943,6 +8943,33 @@ impl Meter {
                     );
                 }
             }
+            #[cfg(feature = "diagnostics")]
+            {
+                // Rates for comparing backends: descriptor updates and
+                // pipelines created per second (see the vkd3d spike).
+                use std::sync::atomic::{AtomicU64, Ordering as SOrdering};
+                static LAST_DESC: AtomicU64 = AtomicU64::new(0);
+                static LAST_MADE: AtomicU64 = AtomicU64::new(0);
+                static LAST_AT: std::sync::OnceLock<std::sync::Mutex<std::time::Instant>> =
+                    std::sync::OnceLock::new();
+                let now = std::time::Instant::now();
+                let at = LAST_AT.get_or_init(|| std::sync::Mutex::new(now));
+                let mut at = at.lock().unwrap_or_else(|e| e.into_inner());
+                let seconds = (now - *at).as_secs_f64().max(1e-3);
+                *at = now;
+                let desc = crate::descriptor::host::DESCRIPTORS_WRITTEN.load(SOrdering::Relaxed);
+                let made = crate::pipeline::LIBRARY_MADE.load(SOrdering::Relaxed);
+                let desc_prev = LAST_DESC.swap(desc, SOrdering::Relaxed);
+                let made_prev = LAST_MADE.swap(made, SOrdering::Relaxed);
+                tracing::info!(
+                    descriptors_per_s = ((desc - desc_prev) as f64 / seconds) as u64,
+                    psos_made_per_s = ((made - made_prev) as f64 / seconds) as u64,
+                    descriptors_total = desc,
+                    psos_made_total = made,
+                    psos_loaded_total = crate::pipeline::LIBRARY_LOADED.load(SOrdering::Relaxed),
+                    "backend rates"
+                );
+            }
             tracing::info!(
                 "{fps:.1} fps, {ms:.1} ms/frame ({cpu:.1} preparing: copies {copy_ms:.1} ms \
                  {copy_mb:.1} MB, textures {texture_ms:.1} ms {texture_mb:.1} MB; {gpu:.1} on the \

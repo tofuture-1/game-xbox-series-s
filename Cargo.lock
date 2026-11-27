@@ -690,7 +690,9 @@ name = "victory-hle"
 version = "0.1.0"
 dependencies = [
  "opus-pure",
+ "serde",
  "tempfile",
+ "toml",
  "tracing",
  "victory-formats",
  "victory-gpu",
@@ -739,6 +741,7 @@ dependencies = [
 name = "victory-shader"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "thiserror",
  "windows",
  "windows-sys",

@@ -13,6 +13,11 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 use super::{VIEW_TAG, View, view_at};
 use crate::host::host;
 
+/// Descriptors written into host descriptor heaps since the start (the
+/// frame line prints the rate, for comparing a backend's update cost).
+pub(crate) static DESCRIPTORS_WRITTEN: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
 /// A set of a heap's slots, a bit for each: no lock (a pass that went through
 /// a set of 70,000 under its lock kept everyone who writes slots waiting for
 /// 5 ms of a frame, timeline thin-6).
@@ -1678,11 +1683,13 @@ impl HostHeap {
                 let mut filled = 1;
                 while filled < BLOCK {
                     let n = filled.min(BLOCK - filled);
+                    DESCRIPTORS_WRITTEN.fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
                     host.device.CopyDescriptorsSimple(n, at(filled), start, kind);
                     filled += n;
                 }
                 while done < end {
                     let n = BLOCK.min(end - done);
+                    DESCRIPTORS_WRITTEN.fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
                     host.device.CopyDescriptorsSimple(n, self.cpu(done), start, kind);
                     done += n;
                 }
@@ -2865,7 +2872,7 @@ impl HostHeap {
         }
         let Some(host) = host() else { return };
         // SAFETY: a slot of our heap, and one of this thread's heap.
-        unsafe { host.device.CopyDescriptorsSimple(1, self.cpu(to), from, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) };
+        unsafe { DESCRIPTORS_WRITTEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed); host.device.CopyDescriptorsSimple(1, self.cpu(to), from, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) };
     }
 
     /// Makes slot `index` read nothing: a null view, or a plain sampler.
@@ -3135,7 +3142,7 @@ impl HostHeap {
             D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV
         };
         // SAFETY: a slot of our heap, and one of this thread's heap slots.
-        unsafe { host.device.CopyDescriptorsSimple(1, self.cpu(to), from, kind) };
+        unsafe { DESCRIPTORS_WRITTEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed); host.device.CopyDescriptorsSimple(1, self.cpu(to), from, kind) };
     }
 
     fn cpu(&self, index: u32) -> D3D12_CPU_DESCRIPTOR_HANDLE {
