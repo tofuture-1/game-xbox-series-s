@@ -76,3 +76,17 @@
 *.swp
 Thumbs.db
 .DS_Store
+
+# 本次 fork 的本地产物
+*.cache
+*.cache.write
+*.coolfox-bak
+/rawcap*/
+*.png
+
+# This fork's local products (never commit data, captures or caches)
+*.cache
+*.cache.write
+*.coolfox-bak
+/rawcap*/
+*.png

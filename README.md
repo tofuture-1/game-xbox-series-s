@@ -1,3 +1,15 @@
+﻿> **This fork**: a Series S (Xbox) port of cool_fox f4b48ad (pareto-residency),
+> GPL-3.0, built for Windows x86_64 with Rust 1.98.1. Changes since that base:
+> keyboard-and-mouse input (the naixue base, with capture and pointer fixes),
+> shader handling for console wave32/wave64 programs and descriptor-as-data
+> fallbacks, a wave-wide whitelist for the nine compute programs that need it,
+> one texture read-back landing per submission, and diagnostics that keep frame
+> intervals and memory peaks inside the process (VICTORY_SELFSTATS,
+> VICTORY_INPUT_TRACE). No game files are included; supply your own title data.
+> Measured on an RTX 4070 Laptop (8 GB): 7.7-8.1 fps median in world segments,
+> 620 s runs with no device removals, 2 of 26,599 shader containers still
+> untranslated.
+
 # VIctory on an RX 7900 XTX
 
 ## Run the codec_d Windows build
